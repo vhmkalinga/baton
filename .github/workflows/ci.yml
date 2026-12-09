@@ -1,0 +1,78 @@
+name: Baton
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: baton-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test, race detector and chaos demo
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18-alpine@sha256:4239b4eefbca93fc6c8acc998198c6fdccfdf74d1c05f4aebf882998bdc01411
+        env:
+          POSTGRES_USER: baton
+          POSTGRES_PASSWORD: baton
+          POSTGRES_DB: baton
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U baton -d baton"
+          --health-interval 2s --health-timeout 3s --health-retries 30
+          -c max_connections=300
+    env:
+      # Tests create a database per test from this server.
+      BATON_TEST_DATABASE_URL: postgres://baton:baton@localhost:5432/baton?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: gofmt
+        run: test -z "$(gofmt -l . | tee /dev/stderr)"
+      - run: go vet ./...
+      - run: go test -race -count=1 ./...
+      - name: Chaos demo (kill and freeze workers mid-job, then check the ledger)
+        run: |
+          go run ./cmd/baton demo --exit --transfers 150 --chaos 6 \
+            --database-url "$BATON_TEST_DATABASE_URL" --logs "$RUNNER_TEMP/demo-logs"
+      - name: Upload demo logs
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: baton-demo-logs
+          path: ${{ runner.temp }}/demo-logs
+
+  image:
+    name: Container image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - run: docker build --build-arg VERSION="${GITHUB_SHA::7}" -t baton:ci .
+      - name: Smoke test the image against a real database
+        run: |
+          docker network create baton
+          docker run -d --name pg --network baton -e POSTGRES_USER=baton -e POSTGRES_PASSWORD=baton -e POSTGRES_DB=baton \
+            postgres:18-alpine@sha256:4239b4eefbca93fc6c8acc998198c6fdccfdf74d1c05f4aebf882998bdc01411
+          url="postgres://baton:baton@pg:5432/baton?sslmode=disable"
+          for i in $(seq 30); do docker exec pg pg_isready -U baton -d baton && break; sleep 1; done
+          docker run --rm --network baton -e DATABASE_URL="$url" baton:ci migrate
+          docker run -d --name server --network baton -p 127.0.0.1:8080:8080 -e DATABASE_URL="$url" baton:ci server
+          for i in $(seq 30); do curl -fsS http://127.0.0.1:8080/readyz && break; sleep 1; done
+          curl -fsS -X POST -H 'Content-Type: application/json' -d '{"kind":"smoke.test"}' http://127.0.0.1:8080/api/v1/jobs
+          curl -fsS http://127.0.0.1:8080/metrics | grep 'baton_jobs{state="ready"} 1'
+          docker exec server /baton healthcheck
