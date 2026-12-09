@@ -18,24 +18,28 @@ jobs:
     name: Test, race detector and chaos demo
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    services:
-      postgres:
-        image: postgres:18-alpine@sha256:4239b4eefbca93fc6c8acc998198c6fdccfdf74d1c05f4aebf882998bdc01411
-        env:
-          POSTGRES_USER: baton
-          POSTGRES_PASSWORD: baton
-          POSTGRES_DB: baton
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd "pg_isready -U baton -d baton"
-          --health-interval 2s --health-timeout 3s --health-retries 30
-          -c max_connections=300
     env:
       # Tests create a database per test from this server.
       BATON_TEST_DATABASE_URL: postgres://baton:baton@localhost:5432/baton?sslmode=disable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
+      # Started by hand rather than as a service container: services cannot
+      # pass server arguments, and the tests need more than 100 connections.
+      - name: Start PostgreSQL
+        run: |
+          docker run -d --name pg -p 5432:5432 \
+            -e POSTGRES_USER=baton -e POSTGRES_PASSWORD=baton -e POSTGRES_DB=baton \
+            postgres:18-alpine@sha256:4239b4eefbca93fc6c8acc998198c6fdccfdf74d1c05f4aebf882998bdc01411 \
+            -c max_connections=300
+          # Check over TCP: the entrypoint's temporary init server listens only
+          # on the Unix socket, so this succeeds only once the real server is up.
+          for i in $(seq 60); do
+            docker exec pg pg_isready -h 127.0.0.1 -U baton -d baton && exit 0
+            sleep 1
+          done
+          docker logs pg
+          exit 1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
