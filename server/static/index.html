@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Baton</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="10" y="1" width="4" height="22" rx="2" transform="rotate(35 12 12)"/></svg>
+    <span class="name">Baton</span><span class="version" id="version"></span>
+  </div>
+  <div class="pills">
+    <span class="pill" id="conn" role="status"><span class="icon-slot"></span><span class="label">Connecting…</span></span>
+    <span class="pill" id="leader"><span class="icon-slot"></span><span class="label">No leader</span></span>
+  </div>
+  <div class="actions">
+    <button class="btn primary" id="enqueue-demo" hidden>Enqueue 50 transfers</button>
+    <button class="btn" id="token-btn" hidden>Token</button>
+    <button class="btn" id="theme-btn" aria-label="Colour theme">Theme: auto</button>
+  </div>
+</header>
+
+<main id="main">
+  <section class="card guarantees" id="guarantees" hidden aria-labelledby="g-title">
+    <div class="card-head">
+      <div>
+        <h2 id="g-title">Exactly-once ledger</h2>
+        <p class="sub">Each demo transfer writes one ledger row inside its fenced completion transaction. Kill workers mid-job: nothing may be applied twice or lost.</p>
+      </div>
+      <span class="badge" id="g-status"></span>
+    </div>
+    <div class="g-body">
+      <div class="hero">
+        <div class="hero-value" id="g-done">0</div>
+        <div class="hero-label" id="g-done-label">transfers completed</div>
+        <div class="segbar" id="g-bar" role="img"></div>
+        <ul class="legend small" id="g-legend"></ul>
+      </div>
+      <dl class="figures">
+        <div class="figure key"><dt>Applied twice</dt><dd id="g-dup">0</dd></div>
+        <div class="figure key"><dt>Lost</dt><dd id="g-lost">0</dd></div>
+        <div class="figure"><dt>Ledger total</dt><dd id="g-ledger">$0.00</dd><dd class="note" id="g-expected"></dd></div>
+        <div class="figure"><dt>Rescued from silent workers</dt><dd id="g-rescued">0</dd></div>
+        <div class="figure"><dt>Stale writes refused</dt><dd id="g-fence">0</dd></div>
+        <div class="figure"><dt>Leader elections</dt><dd id="g-elections">0</dd></div>
+        <div class="figure"><dt>Workers lost</dt><dd id="g-nodes-lost">0</dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section class="tiles" aria-label="Job counts">
+    <div class="tile"><div class="tile-label">Ready</div><div class="tile-value" id="t-ready">–</div><div class="tile-sub" id="t-ready-sub"></div></div>
+    <div class="tile"><div class="tile-label">Running</div><div class="tile-value" id="t-running">–</div><div class="tile-sub" id="t-running-sub"></div></div>
+    <div class="tile"><div class="tile-label">Retrying</div><div class="tile-value" id="t-retrying">–</div><div class="tile-sub">waiting out backoff</div></div>
+    <div class="tile"><div class="tile-label">Dead letters</div><div class="tile-value" id="t-dead">–</div><div class="tile-sub">out of attempts</div></div>
+    <div class="tile"><div class="tile-label">Succeeded</div><div class="tile-value" id="t-succeeded">–</div><div class="tile-sub">kept for 24h</div></div>
+    <div class="tile"><div class="tile-label">Workers alive</div><div class="tile-value" id="t-workers">–</div><div class="tile-sub" id="t-workers-sub"></div></div>
+  </section>
+
+  <div class="layout">
+    <div class="col-main">
+      <section class="card" aria-labelledby="nodes-title">
+        <div class="card-head">
+          <div><h2 id="nodes-title">Cluster</h2><p class="sub" id="nodes-sub"></p></div>
+        </div>
+        <div class="nodes" id="nodes"></div>
+        <p class="empty" id="nodes-empty" hidden>No nodes have checked in. Start a worker with <code>baton worker</code>.</p>
+      </section>
+
+      <section class="card" aria-labelledby="tp-title">
+        <div class="card-head">
+          <div><h2 id="tp-title">Jobs finished per 5 seconds</h2><p class="sub" id="tp-sub">Last 5 minutes</p></div>
+          <button class="btn small" id="tp-toggle" aria-pressed="false">Show table</button>
+        </div>
+        <ul class="legend" id="tp-legend"></ul>
+        <figure class="chart" id="tp-chart"></figure>
+        <div class="table-wrap" id="tp-table" hidden></div>
+        <p class="sr-only" id="tp-live" aria-live="polite"></p>
+      </section>
+
+      <section class="card" aria-labelledby="jobs-title">
+        <div class="card-head"><div><h2 id="jobs-title">Jobs</h2><p class="sub" id="jobs-sub"></p></div></div>
+        <div class="tabs" role="tablist" id="job-tabs"></div>
+        <div class="table-wrap">
+          <table class="data" id="jobs-table">
+            <thead><tr><th class="num">ID</th><th>Kind</th><th>Queue</th><th class="num">Attempt</th><th id="jobs-when">When</th><th id="jobs-detail">Detail</th></tr></thead>
+            <tbody id="jobs-body"></tbody>
+          </table>
+        </div>
+        <p class="empty" id="jobs-empty" hidden>Nothing here.</p>
+      </section>
+
+      <section class="card" aria-labelledby="sched-title">
+        <div class="card-head"><div><h2 id="sched-title">Schedules</h2><p class="sub">Recurring jobs. The leader enqueues each tick once; missed ticks collapse into one run.</p></div></div>
+        <div class="table-wrap">
+          <table class="data">
+            <thead><tr><th>Name</th><th>Spec</th><th>Kind</th><th>Next run</th><th>Last run</th><th>State</th><th><span class="sr-only">Action</span></th></tr></thead>
+            <tbody id="sched-body"></tbody>
+          </table>
+        </div>
+        <p class="empty" id="sched-empty" hidden>No schedules.</p>
+      </section>
+    </div>
+
+    <aside class="col-side">
+      <section class="card feed" aria-labelledby="feed-title">
+        <div class="card-head">
+          <div><h2 id="feed-title">Events</h2><p class="sub">Newest first</p></div>
+          <div class="seg" role="group" aria-label="Which events">
+            <button class="seg-btn" id="feed-notable" aria-pressed="true">Notable</button>
+            <button class="seg-btn" id="feed-all" aria-pressed="false">All</button>
+          </div>
+        </div>
+        <ol class="events" id="events"></ol>
+        <p class="empty" id="events-empty" hidden>No events yet.</p>
+      </section>
+    </aside>
+  </div>
+</main>
+
+<aside class="drawer" id="drawer" hidden aria-labelledby="drawer-title">
+  <div class="drawer-head">
+    <h2 id="drawer-title">Job</h2>
+    <span class="badge" id="drawer-state"></span>
+    <button class="btn icon-btn" id="drawer-close" aria-label="Close">✕</button>
+  </div>
+  <div class="drawer-body" id="drawer-body"></div>
+  <div class="drawer-foot">
+    <button class="btn" id="job-retry">Retry now</button>
+    <button class="btn" id="job-cancel">Cancel</button>
+    <button class="btn" id="job-delete">Delete</button>
+  </div>
+</aside>
+
+<dialog id="token-dialog" aria-labelledby="token-title">
+  <form id="token-form">
+    <h2 id="token-title">API token</h2>
+    <p class="sub">This server requires a bearer token to change anything. It is kept in this tab only.</p>
+    <label for="token-input">Token</label>
+    <input id="token-input" type="password" autocomplete="off" required>
+    <div class="dialog-actions">
+      <button type="button" class="btn" id="token-cancel">Cancel</button>
+      <button type="submit" class="btn primary">Save</button>
+    </div>
+  </form>
+</dialog>
+
+<div class="tooltip" id="tooltip" role="tooltip" hidden></div>
+<div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+</body>
+</html>
