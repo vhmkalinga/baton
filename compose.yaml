@@ -1,0 +1,63 @@
+# A local cluster: PostgreSQL, one API server with the dashboard, and three
+# workers running the demo handlers. Kill a worker mid-job with
+#   docker compose kill -s KILL worker
+# or freeze one past its lease with
+#   docker compose pause worker   (then: docker compose unpause worker)
+# or use the Kill and Freeze buttons on the dashboard at http://localhost:8080.
+name: baton
+
+x-baton: &baton
+  build: .
+  image: baton:local
+  # A process that is PID 1 cannot SIGKILL itself, so the dashboard's Kill
+  # button needs a tiny init in front of baton.
+  init: true
+  environment:
+    DATABASE_URL: postgres://baton:baton@postgres:5432/baton?sslmode=disable
+    BATON_LOG_FORMAT: json
+
+services:
+  postgres:
+    image: postgres:18-alpine@sha256:4239b4eefbca93fc6c8acc998198c6fdccfdf74d1c05f4aebf882998bdc01411
+    environment:
+      POSTGRES_USER: baton
+      POSTGRES_PASSWORD: baton
+      POSTGRES_DB: baton
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U baton -d baton"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  migrate:
+    <<: *baton
+    command: ["migrate", "--demo"]
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  server:
+    <<: *baton
+    # Chaos endpoints let the dashboard kill workers. Keep them for demos only,
+    # and set BATON_API_TOKEN on anything reachable by others.
+    command: ["server", "--demo", "--chaos", "--leader-ttl", "5s"]
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    restart: on-failure
+
+  worker:
+    <<: *baton
+    command: ["worker", "--demo", "--chaos", "--concurrency", "4", "--lease", "6s", "--leader-ttl", "5s",
+              "--retry-base", "500ms", "--retry-max", "5s"]
+    deploy:
+      replicas: 3
+    stop_grace_period: 40s
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    restart: on-failure
+
+volumes:
+  pgdata:
